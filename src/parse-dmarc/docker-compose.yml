@@ -1,0 +1,91 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Parse DMARC 1.7.3 is a DMARC aggregate-report reader with a
+    # built-in dashboard: it fetches DMARC reports over IMAP (or
+    # from a local Maildir), parses the gzip/zip/XML payloads and
+    # stores everything in one SQLite file, then shows pass rate,
+    # message volume and top sending sources, with a form that
+    # generates your _dmarc TXT record. Packaged unmodified from
+    # the official dmarcguard/parse-dmarc Docker Hub image,
+    # version-pinned v1.7.3 for amd64 and arm64 (verified from
+    # the Docker Hub API this run: amd64 f990290b633b, 10.2 MB;
+    # arm64 731d542dfe71, 9.5 MB), not latest. Licence: Apache-2.0
+    # (upstream LICENSE bundled verbatim as upstream-LICENSE.txt).
+    # This package is not affiliated with or endorsed by the
+    # Parse DMARC project (DMARCguard); the name is used only to
+    # identify the unmodified software.
+    # Single container. No external database: the SQLite file
+    # lives in the app data folder (DATABASE_PATH defaults to
+    # /data/parse-dmarc.db in the image). No Elasticsearch, no
+    # JVM, no second container.
+    image: dmarcguard/parse-dmarc:v1.7.3
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # Web dashboard only: <NAS>:19217 (8080 inside the container,
+    # the only published port). WARNING: no login by design.
+    # The dashboard and its five GET API routes have no
+    # authentication (upstream README), so anyone who can reach
+    # port 19217 can read your DMARC reports: keep port 19217
+    # on a trusted LAN only, never expose it directly to the
+    # internet, and reach it from outside only through a VPN
+    # (see the .lang). Plain HTTP.
+    ports:
+      - "19217:8080"
+    # App data folder: parse-dmarc.db (the SQLite database,
+    # created on first start, survives restarts: verified live
+    # this run, 36,864 bytes after first boot, unchanged across
+    # a container restart). Nothing else is written here.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    # Configuration by environment only; no credential is set
+    # here. The image needs no IMAP settings to serve the
+    # dashboard (see command below). To start fetching reports,
+    # set IMAP_HOST, IMAP_PORT, IMAP_USERNAME and
+    # IMAP_PASSWORD in the container environment (Gmail needs
+    # an App Password, not the account password) and restart
+    # without --serve-only; reports then arrive from the
+    # mailbox your DMARC rua= address points at, usually
+    # within 24 to 48 hours of publishing the record.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+    # Serve-only by default: the binary refuses to start
+    # without IMAP_HOST ("configuration error: IMAP_HOST is
+    # required", verified live this run), and there is no
+    # in-app setup page to enter it, so shipping the default
+    # command would crash-loop every fresh install. With
+    # --serve-only the dashboard, the _dmarc record generator
+    # and /metrics serve immediately on an empty database, and
+    # fetching starts once the user provides IMAP settings as
+    # described above. RUA aggregate reports only: failure
+    # reports (RUF), TLS-RPT, alerting and multi-mailbox
+    # intake are not built upstream.
+    command: ["--config=/app/config.json", "--serve-only"]
+    # Non-root: the release image is built FROM
+    # gcr.io/distroless/static-debian12:nonroot, which runs as
+    # uid/gid 65532 by default (verified from the image config
+    # this run). This package runs as uid/gid 1000:1000 instead,
+    # which works with no root step: /data is mode 0777 in the
+    # image (Dockerfile.goreleaser COPY --chmod=0777) and the
+    # binary /app/parse-dmarc is mode 0755, so both uids can
+    # read the binary and write the database. A live non-root
+    # start could not be run on this VM (its container runtime
+    # maps uid 0 only: --user 1000:1000 fails in crun with
+    # setresgid EINVAL, same as the earlier Sortarr check), so
+    # the evidence is the image config plus these modes, and
+    # the live boot check below ran as root on this VM only.
+    user: "1000:1000"
+    # No healthcheck key: the distroless image ships no shell,
+    # curl or wget and the binary has no probe mode, so no
+    # in-container probe can exist. Service start is verified
+    # by the live boot check instead (see AppSpec
+    # healthcheck_exemption and the research file). Note the
+    # upstream README advertises /healthz and /readyz, but
+    # both answer 404 in v1.7.3 (verified live in serve-only
+    # and in fetch mode); /metrics answers 200.
+
+x-app-meta:
+  web:
+    port: 19217
+    protocol: http
